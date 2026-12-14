@@ -66,6 +66,7 @@ class Submission:
     outcome: Outcome
     hits: list[RetrievalHit]
     task: asyncio.Task[None] | None = field(default=None, repr=False)
+    retrieval_error: str | None = None
 
 
 class AlertPipeline:
@@ -110,7 +111,7 @@ class AlertPipeline:
         """
         submissions: list[Submission] = []
         for alert in payload.alerts:
-            hits = self._retriever.retrieve(alert) if self._retriever else []
+            hits, retrieval_error = self._retrieve(alert)
             key = _delivery_key(alert)
             task: asyncio.Task[None] | None = None
             if key is not None and key in self._accepted:
@@ -138,8 +139,23 @@ class AlertPipeline:
                 len(hits),
                 outcome,
             )
-            submissions.append(Submission(alert.fingerprint, outcome, hits, task))
+            submissions.append(Submission(alert.fingerprint, outcome, hits, task, retrieval_error))
         return submissions
+
+    def _retrieve(self, alert: Alert) -> tuple[list[RetrievalHit], str | None]:
+        """Run the retrieval stage; a vector-store failure means "no hits"."""
+        if self._retriever is None:
+            return [], None
+        try:
+            return self._retriever.retrieve(alert), None
+        except Exception as exc:
+            logger.warning(
+                "runbook retrieval failed name=%s fingerprint=%s error=%s",
+                alert.alertname,
+                alert.fingerprint,
+                exc,
+            )
+            return [], str(exc)
 
     async def process(self, payload: WebhookPayload) -> list[str]:
         """Submit a group and wait for its background stages to finish."""

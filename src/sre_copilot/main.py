@@ -15,6 +15,8 @@ from sre_copilot.pipeline import AlertPipeline
 from sre_copilot.rag.retriever import RunbookRetriever
 from sre_copilot.slack.notifier import SlackNotifier
 
+_VALID_LOG_LEVELS = {"debug", "info", "warning", "error", "critical"}
+
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -31,6 +33,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    if settings.log_level.lower() not in _VALID_LOG_LEVELS:
+        raise SystemExit(
+            f"invalid SRE_COPILOT_LOG_LEVEL={settings.log_level!r}; "
+            f"must be one of {sorted(_VALID_LOG_LEVELS)}"
+        )
     logging.basicConfig(level=settings.log_level.upper())
 
     app = FastAPI(title=settings.app_name, version=__version__, lifespan=_lifespan)
