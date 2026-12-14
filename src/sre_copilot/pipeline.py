@@ -18,6 +18,7 @@ not processed again, so it cannot post a second Slack message. A transition
 """
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections import deque
@@ -112,6 +113,7 @@ class AlertPipeline:
         submissions: list[Submission] = []
         for alert in payload.alerts:
             hits, retrieval_error = self._retrieve(alert)
+            record_key = _record_key(alert)
             key = _delivery_key(alert)
             task: asyncio.Task[None] | None = None
             if key is not None and key in self._accepted:
@@ -121,7 +123,7 @@ class AlertPipeline:
             else:
                 outcome = "scheduled"
                 record = AlertRecord(alert=alert, hits=hits)
-                self._records.set(alert.fingerprint, record)
+                self._records.set(record_key, record)
                 if key is not None:
                     self._accepted.set(key, None)
                 task = asyncio.create_task(self._run(record))
@@ -139,7 +141,7 @@ class AlertPipeline:
                 len(hits),
                 outcome,
             )
-            submissions.append(Submission(alert.fingerprint, outcome, hits, task, retrieval_error))
+            submissions.append(Submission(record_key, outcome, hits, task, retrieval_error))
         return submissions
 
     def _retrieve(self, alert: Alert) -> tuple[list[RetrievalHit], str | None]:
@@ -289,6 +291,17 @@ class AlertPipeline:
         alerts = list(self._queue)
         self._queue.clear()
         return alerts
+
+
+def _record_key(alert: Alert) -> str:
+    """Key for this alert's state slot: its fingerprint, or a key derived from
+    its labels when the sender didn't provide one, so alerts with different
+    label sets never share a slot."""
+    if alert.fingerprint:
+        return alert.fingerprint
+    labels = ",".join(f"{k}={v}" for k, v in sorted(alert.labels.items()))
+    digest = hashlib.sha256(labels.encode()).hexdigest()[:16]
+    return f"labels:{digest}"
 
 
 def _delivery_key(alert: Alert) -> tuple[str, str, datetime] | None:

@@ -174,6 +174,28 @@ async def test_alerts_without_fingerprint_are_not_deduplicated():
     assert len(slack.posts) == 2
 
 
+async def test_two_fingerprintless_alerts_keep_separate_state():
+    """Fingerprint defaults to "" for alerts that don't carry one, so two such
+    alerts must not share the same state slot: each should keep its own
+    record instead of the second overwriting the first.
+    """
+    slack = RecordingSlackClient()
+    pipeline = AlertPipeline(notifier=SlackNotifier(client=slack))
+    payload = make_payload(2)
+    for alert in payload["alerts"]:
+        alert["fingerprint"] = ""
+
+    submissions = pipeline.submit(WebhookPayload.model_validate(payload))
+    await pipeline.join()
+
+    assert [s.outcome for s in submissions] == ["scheduled", "scheduled"]
+    first = pipeline.record_for(submissions[0].fingerprint)
+    second = pipeline.record_for(submissions[1].fingerprint)
+    assert first is not None and second is not None
+    assert first.alert.labels["pod"] == "api-0"
+    assert second.alert.labels["pod"] == "api-1"
+
+
 async def test_background_stages_respect_concurrency_limit():
     llm = SlowLLMClient(delay=0.05)
     pipeline = AlertPipeline(diagnoser=DiagnosisService(client=llm), concurrency=2)
