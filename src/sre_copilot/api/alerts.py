@@ -71,6 +71,7 @@ async def receive_alerts(payload: WebhookPayload, request: Request) -> AlertAck:
     # instead of letting a later submission silently overwrite an earlier one.
     processing: dict[str, str] = {}
     runbooks: dict[str, list[dict[str, Any]]] = {}
+    retrieval_errors: dict[str, str | None] = {}
     for s in submissions:
         if (
             s.fingerprint not in processing
@@ -78,6 +79,7 @@ async def receive_alerts(payload: WebhookPayload, request: Request) -> AlertAck:
         ):
             processing[s.fingerprint] = s.outcome
             runbooks[s.fingerprint] = _runbooks_summary(s.hits)
+            retrieval_errors[s.fingerprint] = s.retrieval_error
     # metrics/diagnosis/slack carry whatever has finished for each fingerprint
     # when the ack is sent; for a newly scheduled alert that is usually
     # nothing yet (null). GET /api/v1/alerts/{fingerprint} has the results.
@@ -89,6 +91,7 @@ async def receive_alerts(payload: WebhookPayload, request: Request) -> AlertAck:
             "group_status": payload.status,
             "processing": processing,
             "runbooks": runbooks,
+            "retrieval_errors": retrieval_errors,
             "metrics": {fp: _metrics_summary(pipeline.metrics_for(fp)) for fp in fingerprints},
             "diagnosis": {
                 fp: _diagnosis_summary(pipeline.diagnosis_for(fp)) for fp in fingerprints
