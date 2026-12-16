@@ -66,6 +66,8 @@ config:
   llmTimeoutSeconds: 30
   prometheusTimeoutSeconds: 5
   slackTimeoutSeconds: 5
+  slackMaxRetries: 3
+  slackBackoffBaseSeconds: 0.2
 
 # Secret application settings. Leave empty to disable that pipeline stage
 # (see README). Prefer existingSecret over inline values in real deployments.
