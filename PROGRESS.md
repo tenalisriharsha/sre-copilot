@@ -261,3 +261,17 @@ summary.
 ## Build history (moved from README)
 
 Built one phase per night, Phase 1 through Phase 6 above.
+
+## Known limitations
+
+- **In-memory state** — retry dedupe and per-alert results live in process
+  memory. A restart forgets them, and alerts acknowledged but not yet
+  finished at a hard kill are lost.
+- **Single replica** — because that state isn't shared (e.g. via Redis),
+  running more than one replica means a retry routed to a different pod
+  isn't recognized as a duplicate and can be posted to Slack twice. The
+  Helm chart defaults `replicaCount` and `autoscaling.maxReplicas` to 1 for
+  that reason.
+
+See README.md's [Background processing](README.md#background-processing)
+and [Helm](README.md#helm) sections for the full detail.
