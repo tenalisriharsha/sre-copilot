@@ -4,8 +4,11 @@ These don't need the ``docker``/``helm`` binaries, so they always run as
 part of the normal suite; real builds are verified manually (see PROGRESS.md).
 """
 
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parents[1]
@@ -39,6 +42,10 @@ def test_values_yaml_has_the_settings_the_templates_expect():
     assert values["autoscaling"]["enabled"] is False
     # More than one replica needs shared pipeline state; see README.
     assert values["autoscaling"]["maxReplicas"] == 1
+    # README documents SRE_COPILOT_SLACK_MAX_RETRIES / _BACKOFF_BASE_SECONDS
+    # as configurable; the chart must expose knobs for both (issue #23).
+    assert "slackMaxRetries" in values["config"]
+    assert "slackBackoffBaseSeconds" in values["config"]
 
 
 def test_all_expected_templates_exist():
@@ -67,3 +74,44 @@ def test_deployment_wires_env_from_configmap_and_secret():
     assert "SRE_COPILOT_SLACK_WEBHOOK_URL" in text
     assert "livenessProbe" in text
     assert "readinessProbe" in text
+
+
+def test_configmap_template_maps_slack_retry_settings():
+    # chart/sre-copilot/templates/configmap.yaml must map the two
+    # Slack retry/backoff values.yaml knobs to the env vars
+    # src/sre_copilot/config.py reads, same as every other config.* key.
+    text = (CHART / "templates" / "configmap.yaml").read_text()
+    assert "SRE_COPILOT_SLACK_MAX_RETRIES" in text
+    assert ".Values.config.slackMaxRetries" in text
+    assert "SRE_COPILOT_SLACK_BACKOFF_BASE_SECONDS" in text
+    assert ".Values.config.slackBackoffBaseSeconds" in text
+
+
+def test_helm_template_renders_slack_retry_env_vars():
+    if shutil.which("helm") is None:
+        pytest.skip("helm binary not available")
+    result = subprocess.run(
+        ["helm", "template", str(CHART)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "SRE_COPILOT_SLACK_MAX_RETRIES" in result.stdout
+    assert "SRE_COPILOT_SLACK_BACKOFF_BASE_SECONDS" in result.stdout
+
+    overridden = subprocess.run(
+        [
+            "helm",
+            "template",
+            str(CHART),
+            "--set",
+            "config.slackMaxRetries=7",
+            "--set",
+            "config.slackBackoffBaseSeconds=1.5",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert 'SRE_COPILOT_SLACK_MAX_RETRIES: "7"' in overridden.stdout
+    assert 'SRE_COPILOT_SLACK_BACKOFF_BASE_SECONDS: "1.5"' in overridden.stdout
