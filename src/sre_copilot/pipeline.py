@@ -296,11 +296,15 @@ class AlertPipeline:
 def _record_key(alert: Alert) -> str:
     """Key for this alert's state slot: its fingerprint, or a key derived from
     its labels when the sender didn't provide one, so alerts with different
-    label sets never share a slot."""
+    label sets never share a slot. Status and startsAt are folded in too, so
+    distinct occurrences of the same fingerprint-less labels (which are never
+    deduplicated, see _delivery_key) get distinct slots instead of the newer
+    occurrence silently overwriting the older one's still-in-flight record."""
     if alert.fingerprint:
         return alert.fingerprint
     labels = ",".join(f"{k}={v}" for k, v in sorted(alert.labels.items()))
-    digest = hashlib.sha256(labels.encode()).hexdigest()[:16]
+    identity = f"{labels}|{alert.status}|{alert.starts_at.isoformat()}"
+    digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
     return f"labels:{digest}"
 
 
