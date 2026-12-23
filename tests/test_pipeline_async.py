@@ -263,9 +263,7 @@ async def test_fingerprintless_alerts_with_same_labels_but_different_status_keep
         "receiver": "sre-copilot",
         "alerts": [
             _fingerprintless_alert("still firing", "2026-01-01T00:00:00Z", status="firing"),
-            _fingerprintless_alert(
-                "now resolved", "2026-01-01T00:00:00Z", status="resolved"
-            ),
+            _fingerprintless_alert("now resolved", "2026-01-01T00:00:00Z", status="resolved"),
         ],
     }
 
