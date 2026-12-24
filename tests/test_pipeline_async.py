@@ -196,6 +196,114 @@ async def test_two_fingerprintless_alerts_keep_separate_state():
     assert second.alert.labels["pod"] == "api-1"
 
 
+def _fingerprintless_alert(summary: str, starts_at: str, status: str = "firing") -> dict:
+    return {
+        "status": status,
+        "labels": {"alertname": "NoFP", "namespace": "ns1"},
+        "annotations": {"summary": summary},
+        "startsAt": starts_at,
+    }
+
+
+async def test_fingerprintless_alerts_with_same_labels_but_different_startsat_keep_own_state(
+    app, client
+):
+    """Two fingerprint-less occurrences with identical labels but a different
+    startsAt must each get their own state slot: both are "scheduled" (never
+    deduplicated without a fingerprint), so both must be independently
+    retrievable afterwards instead of the second silently overwriting the
+    first's record before its own background stages even ran.
+    """
+    slack = RecordingSlackClient()
+    app.state.pipeline = AlertPipeline(notifier=SlackNotifier(client=slack))
+    payload = {
+        "status": "firing",
+        "receiver": "sre-copilot",
+        "alerts": [
+            _fingerprintless_alert("first occurrence", "2026-01-01T00:00:00Z"),
+            _fingerprintless_alert("second occurrence", "2026-01-01T00:05:00Z"),
+        ],
+    }
+
+    resp = await client.post("/api/v1/alerts", json=payload)
+
+    assert resp.status_code == 202
+    body = resp.json()
+    keys = body["fingerprints"]
+    assert len(keys) == 2
+    # The whole point: two distinct occurrences must not collide on one key.
+    assert keys[0] != keys[1]
+    assert body["detail"]["processing"] == {keys[0]: "scheduled", keys[1]: "scheduled"}
+
+    await app.state.pipeline.join()
+
+    assert len(slack.posts) == 2
+    first = app.state.pipeline.record_for(keys[0])
+    second = app.state.pipeline.record_for(keys[1])
+    assert first is not None and second is not None
+    assert first.alert.annotations["summary"] == "first occurrence"
+    assert second.alert.annotations["summary"] == "second occurrence"
+
+    status_first = await client.get(f"/api/v1/alerts/{keys[0]}")
+    status_second = await client.get(f"/api/v1/alerts/{keys[1]}")
+    assert status_first.status_code == 200 and status_second.status_code == 200
+    assert status_first.json()["slack"] == {"delivered": True}
+    assert status_second.json()["slack"] == {"delivered": True}
+
+
+async def test_fingerprintless_alerts_with_same_labels_but_different_status_keep_own_state():
+    """Same idea as the startsAt case, but the distinguishing field is status
+    (e.g. Alertmanager re-sends the same labels as resolved): still two
+    occurrences, so still two state slots.
+    """
+    slack = RecordingSlackClient()
+    pipeline = AlertPipeline(notifier=SlackNotifier(client=slack))
+    payload = {
+        "status": "firing",
+        "receiver": "sre-copilot",
+        "alerts": [
+            _fingerprintless_alert("still firing", "2026-01-01T00:00:00Z", status="firing"),
+            _fingerprintless_alert("now resolved", "2026-01-01T00:00:00Z", status="resolved"),
+        ],
+    }
+
+    submissions = pipeline.submit(WebhookPayload.model_validate(payload))
+    await pipeline.join()
+
+    assert [s.outcome for s in submissions] == ["scheduled", "scheduled"]
+    assert submissions[0].fingerprint != submissions[1].fingerprint
+    first = pipeline.record_for(submissions[0].fingerprint)
+    second = pipeline.record_for(submissions[1].fingerprint)
+    assert first is not None and second is not None
+    assert first.alert.annotations["summary"] == "still firing"
+    assert second.alert.annotations["summary"] == "now resolved"
+
+
+async def test_fingerprintless_alert_resubmission_with_same_occurrence_is_unaffected():
+    """The fix must only change state storage, not dedupe: a fingerprint-less
+    alert resubmitted with identical labels, status and startsAt is still
+    never deduplicated (there is no fingerprint for `_delivery_key` to key
+    on), and it keeps landing in the same state slot as before.
+    """
+    slack = RecordingSlackClient()
+    pipeline = AlertPipeline(notifier=SlackNotifier(client=slack))
+    payload = {
+        "status": "firing",
+        "receiver": "sre-copilot",
+        "alerts": [_fingerprintless_alert("same occurrence", "2026-01-01T00:00:00Z")],
+    }
+
+    first = pipeline.submit(WebhookPayload.model_validate(payload))
+    await pipeline.join()
+    second = pipeline.submit(WebhookPayload.model_validate(payload))
+    await pipeline.join()
+
+    assert first[0].outcome == "scheduled"
+    assert second[0].outcome == "scheduled"
+    assert first[0].fingerprint == second[0].fingerprint
+    assert len(slack.posts) == 2
+
+
 async def test_background_stages_respect_concurrency_limit():
     llm = SlowLLMClient(delay=0.05)
     pipeline = AlertPipeline(diagnoser=DiagnosisService(client=llm), concurrency=2)
